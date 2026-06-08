@@ -80,6 +80,7 @@
 | `AuthServiceImpl` | `service/impl/AuthServiceImpl.java` | Реализовать метод `login` |
 | `GlobalExceptionHandler` | `exception/GlobalExceptionHandler.java` | Добавить обработчик `UnauthorizedException` → HTTP 401 |
 | `AuthController` | `controller/AuthController.java` | Добавить `@PostMapping("/login")` |
+| `UserDetailsServiceImpl` | `security/UserDetailsServiceImpl.java` | Добавить `@Transactional(readOnly = true)` на метод `loadUserByUsername` |
 
 ### 3.3 Существующие компоненты — использовать без изменений
 
@@ -175,6 +176,20 @@ POST /api/v1/auth/login  {LoginRequest}
 Надёжный подход: после успешной аутентификации загрузить пользователя из `UserRepository` по email. Поскольку аутентификация уже прошла успешно, `Optional` будет присутствовать — но обработай случай с `Optional.empty()` через `ResourceNotFoundException` для дополнительной надёжности.
 
 После реализации логики добавь `@PostMapping("/login")` в `AuthController`, делегируй в сервис, оберни с `@Valid`. Добавь Swagger-аннотации `@Operation` и `@ApiResponses` с кодами 200, 400, 401.
+
+### 4.8 Исправить `UserDetailsServiceImpl` — добавить `@Transactional`
+
+**Файл:** `src/main/java/com/covenantcode/crm/security/UserDetailsServiceImpl.java`
+
+Открой `UserDetailsServiceImpl` и добавь `@Transactional(readOnly = true)` на метод `loadUserByUsername`.
+
+Почему это необходимо: поле `role` в сущности `User` объявлено с `fetch = FetchType.LAZY`. Это значит, что Hibernate не загружает связанный объект `Role` сразу вместе с `User` — он создаёт прокси-заглушку и откладывает запрос к БД до первого обращения к полю.
+
+Метод `loadUserByUsername` вызывается из `JwtAuthenticationFilter` при каждом входящем запросе с JWT-токеном. Без `@Transactional` Hibernate-сессия закрывается сразу после возврата из `userRepository.findByEmail()`. Когда Spring Security затем вызывает `user.getAuthorities()` — а там внутри обращение к `role.getName()` — сессия уже закрыта, прокси не может выполнить запрос и выбрасывает `LazyInitializationException`.
+
+`@Transactional(readOnly = true)` держит сессию открытой на всё время выполнения метода, поэтому обращение к `role` внутри `getAuthorities()` происходит в рамках живой сессии и выполняется корректно.
+
+Подумай: почему `readOnly = true`, а не просто `@Transactional`? Что происходит с производительностью Hibernate при `readOnly = true`?
 
 ---
 
@@ -336,6 +351,7 @@ Content-Type: application/json
 
 ## 7. Критерии успеха
 
+- ✅ `UserDetailsServiceImpl.loadUserByUsername()` помечен `@Transactional(readOnly = true)` — роль пользователя загружается в рамках активной Hibernate-сессии
 - ✅ Создан `LoginRequest` с валидацией `@NotBlank` + `@Email`
 - ✅ Создан `UnauthorizedException`, зарегистрирован в `GlobalExceptionHandler` (HTTP 401, type `"unauthorized"`)
 - ✅ Метод `login()` добавлен в интерфейс `AuthService` и реализован в `AuthServiceImpl`
